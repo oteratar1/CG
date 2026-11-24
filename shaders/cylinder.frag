@@ -7,6 +7,7 @@ layout(set = 0, binding = 0, std140) uniform SceneData {
     vec4 dirDirection;
     vec4 dirColor;
     uvec4 counts;
+    mat4 lightViewProj;
 } scene;
 
 layout(set = 1, binding = 0, std140) uniform ModelData {
@@ -16,6 +17,7 @@ layout(set = 1, binding = 0, std140) uniform ModelData {
 } modelData;
 
 layout(set = 1, binding = 1) uniform sampler2D albedoTexture;
+layout(set = 0, binding = 3) uniform sampler2DShadow shadowMap;
 
 struct PointLight {
     vec4 position;
@@ -48,6 +50,7 @@ layout(push_constant) uniform SamplingSettings {
 layout(location = 0) in vec3 fragWorldPosition;
 layout(location = 1) in vec3 fragWorldNormal;
 layout(location = 2) in vec2 fragTexCoord;
+layout(location = 3) in vec4 fragLightSpacePosition;
 layout(location = 0) out vec4 outColor;
 
 const float MIN_DISTANCE_SQUARED = 0.0001;
@@ -105,6 +108,34 @@ vec3 compressHighlights(vec3 color) {
     return belowKnee + compressed * (1.0 - knee);
 }
 
+float directionalShadow(vec3 normal, vec3 lightDirection) {
+    if (fragLightSpacePosition.w <= 0.0) {
+        return 1.0;
+    }
+
+    vec3 lightNdc = fragLightSpacePosition.xyz / fragLightSpacePosition.w;
+    vec2 shadowUv = lightNdc.xy * 0.5 + 0.5;
+    if (shadowUv.x < 0.0 || shadowUv.x > 1.0 ||
+        shadowUv.y < 0.0 || shadowUv.y > 1.0 ||
+        lightNdc.z < 0.0 || lightNdc.z > 1.0) {
+        return 1.0;
+    }
+
+    float normalBias = max(0.0008 * (1.0 - dot(normal, lightDirection)), 0.0002);
+    float referenceDepth = lightNdc.z - normalBias;
+    vec2 texelSize = 1.0 / vec2(textureSize(shadowMap, 0));
+
+    // 3x3 percentage-closer filtering softens the shadow edge.
+    float visibility = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            vec2 sampleUv = shadowUv + vec2(float(x), float(y)) * texelSize;
+            visibility += texture(shadowMap, vec3(sampleUv, referenceDepth));
+        }
+    }
+    return visibility / 9.0;
+}
+
 void main() {
     vec3 N = normalize(fragWorldNormal);
     vec3 V = normalize(scene.cameraPos.xyz - fragWorldPosition);
@@ -114,7 +145,8 @@ void main() {
 
     if (dot(scene.dirColor.rgb, scene.dirColor.rgb) > 0.0) {
         vec3 L = normalize(-scene.dirDirection.xyz);
-        result += blinnPhong(N, V, L, albedo) * scene.dirColor.rgb;
+        float visibility = directionalShadow(N, L);
+        result += blinnPhong(N, V, L, albedo) * scene.dirColor.rgb * visibility;
     }
 
     for (uint i = 0; i < scene.counts.x; ++i) {

@@ -421,7 +421,7 @@ bool initialize(GLFWwindow* const window) {
 
 	vkb::InstanceBuilder ib;
 
-	auto ibr = ib.require_api_version(VK_MAKE_VERSION(1, 1, 0))
+	auto ibr = ib.require_api_version(VK_MAKE_VERSION(1, 3, 0))
 				 .request_validation_layers()
 				 .build();
 
@@ -448,15 +448,39 @@ bool initialize(GLFWwindow* const window) {
 
 	auto vkb_physical_device = pds_result.value();
 
+	VkPhysicalDeviceProperties selectedDeviceProperties{};
+	vkGetPhysicalDeviceProperties(vkb_physical_device.physical_device, &selectedDeviceProperties);
+	if (selectedDeviceProperties.apiVersion < VK_API_VERSION_1_3) {
+		std::cerr << "Selected Vulkan device must support Vulkan 1.3 for dynamic rendering\n";
+		return false;
+	}
+
 	vk_depth_buffer_format = selectDepthFormat(vkb_physical_device.physical_device);
 	if (vk_depth_buffer_format == VK_FORMAT_UNDEFINED) {
 		std::cerr << "No supported depth/stencil attachment format found\n";
 		return false;
 	}
 
-	vkb::DeviceBuilder db(vkb_physical_device);
+    // Dynamic Rendering is a Vulkan 1.3 device feature and must be explicitly enabled.
+    VkPhysicalDeviceVulkan13Features supported13{};
+    supported13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+    VkPhysicalDeviceFeatures2 supportedFeatures{};
+    supportedFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    supportedFeatures.pNext = &supported13;
+    vkGetPhysicalDeviceFeatures2(vkb_physical_device.physical_device, &supportedFeatures);
+    if (supported13.dynamicRendering != VK_TRUE) {
+        std::cerr << "Selected Vulkan device does not support dynamic rendering\n";
+        return false;
+    }
 
-	auto db_result = db.build();
+    VkPhysicalDeviceVulkan13Features enabled13{};
+    enabled13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+    enabled13.dynamicRendering = VK_TRUE;
+
+    vkb::DeviceBuilder db(vkb_physical_device);
+    db.add_pNext(&enabled13);
+
+    auto db_result = db.build();
 	if (!db_result) {
 		std::cerr << db_result.error().message() << '\n';
 		return false;
